@@ -8,7 +8,8 @@ the RGB LED as a status light:
     green  = every watched process is running
     red    = at least one watched process is missing
 
-Note: a solid colour for >5 s means the watchdog loop is stuck)
+Note: a solid colour for >5 s means the watchdog loop is stuck.
+
 Process matching works like pgrep -f: each watched name is searched as a
 substring of the full command line of every running process, so entries
 like "myapp.py" or "/opt/myapp/server" both work. Matching is AND-ed:
@@ -28,5 +29,5 @@ Permissions: run with sudo, or add yourself to the gpio group:
     sudo usermod -aG gpio $USER   (log out/in afterwards)
 
 Usage:
-    python3 process_watchdog_led.py
+    python3 watchdog_led.py
 (Ctrl-C to stop)

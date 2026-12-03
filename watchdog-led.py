@@ -23,7 +23,7 @@ CHECK_INTERVAL_S = 2.0      # seconds between process checks
 LED_BRIGHTNESS = 10.0       # global brightness, 0-100 %
 
 HEARTBEAT_PERIOD_S = 5.0    # one dark blink evey N seconds
-HEARTBEAT_DIP_S = 0.1       # dark blink duration
+HEARTBEAT_DIP_S = 0.1        # dark blink duration
 
 CHIP = "/dev/gpiochip0"     # A64 main GPIO controller (PA-PG banks)
 LINE_RED = 73               # PC9  = Pi-2 pin 35
@@ -50,14 +50,13 @@ class Led:
     background thread renders them as software PWM on the GPIO lines.
     """
 
-    def __init__(self, brightness=100.0, default=(0,0,0)):
+    def __init__(self, brightness=100.0, default=(0, 0, 0)):
         """Requests the three GPIO lines as outputs and starts the PWM thread.
 
         Parameters:
             brightness - global brightness, 0-100 % (default: 100)
 
-        Returns: nothing. After this call the LED is off but the background
-                 PWM thread is running and set()/close() are usable.
+        Returns: nothing. After this call the LED shows default and the background PWM thread is running.
         """
         # One request for all three lines; libgpiod refuses to open the same
         # line twice, so every LED access must go through this object.
