@@ -1,33 +1,7 @@
 #!/usr/bin/env python3
-"""Process watchdog LED for the Pine A64(+) Pi-2 GPIO header.
+"""
+Process watchdog LED for the Pine A64(+) Pi-2 GPIO header.
 
-Watches a fixed list of process names (WATCHED_PROCESSES below) and drives
-the RGB LED as a status light:
-
-    green  = every watched process is running
-    red    = at least one watched process is missing
-
-Process matching works like pgrep -f: each watched name is searched as a
-substring of the full command line of every running process, so entries
-like "myapp.py" or "/opt/myapp/server" both work. Matching is AND-ed:
-all names must be found for the LED to be green.
-
-Wiring (common-cathode LED, resistors between GPIO pin and LED anode):
-    Pi-2 pin 35 (PC9)  -- 220-330 ohm -- RED anode
-    Pi-2 pin 36 (PC6)  -- 220-330 ohm -- GREEN anode
-    Pi-2 pin 38 (PC10) -- 220-330 ohm -- BLUE anode
-    Pi-2 pin 39 (GND)  -- common cathode (longest leg)
-
-For a common-ANODE LED, wire the common leg to Pi-2 pin 1 (3.3V) instead
-of GND and set ACTIVE_LOW = True below.
-
-Requires:  sudo apt install python3-libgpiod
-Permissions: run with sudo, or add yourself to the gpio group:
-    sudo usermod -aG gpio $USER   (log out/in afterwards)
-
-Usage:
-    python3 process_watchdog_led.py
-(Ctrl-C to stop)
 """
 
 import os
@@ -46,7 +20,10 @@ WATCHED_PROCESSES = [
     # add or remove names here; ALL of them must be running for green
 ]
 CHECK_INTERVAL_S = 2.0      # seconds between process checks
-LED_BRIGHTNESS = 10.0      # global brightness, 0-100 %
+LED_BRIGHTNESS = 10.0       # global brightness, 0-100 %
+
+HEARTBEAT_PERIOD_S = 5.0    # one dark blink evey N seconds
+HEARTBEAT_DIP_S = 0.1       # dark blink duration
 
 CHIP = "/dev/gpiochip0"     # A64 main GPIO controller (PA-PG banks)
 LINE_RED = 73               # PC9  = Pi-2 pin 35
@@ -63,6 +40,7 @@ LINES = (LINE_RED, LINE_GREEN, LINE_BLUE)
 
 COLOR_GREEN = (0, 255, 0)
 COLOR_RED = (255, 0, 0)
+COLOR_YELLOW = (255, 255, 0)
 
 
 class Led:
@@ -72,7 +50,7 @@ class Led:
     background thread renders them as software PWM on the GPIO lines.
     """
 
-    def __init__(self, brightness=100.0):
+    def __init__(self, brightness=100.0, default=(0,0,0)):
         """Requests the three GPIO lines as outputs and starts the PWM thread.
 
         Parameters:
@@ -97,6 +75,7 @@ class Led:
         self.set_brightness(brightness)
         self._thread = threading.Thread(target=self._pwm_loop, daemon=True)
         self._thread.start()
+        self.set(*default)
 
     def set(self, r, g, b):
         """Sets the LED color.
@@ -267,23 +246,39 @@ def main():
              state changes. Ctrl-C stops it; the LED is switched off and the
              GPIO lines released before exit.
     """
-    led = Led(LED_BRIGHTNESS)
+    led = Led(LED_BRIGHTNESS, COLOR_YELLOW)
     # None = no check done yet, so the first pass always reports a state.
     previous_ok = None
+    ok = False
+    next_check = time.monotonic() # time of the next check of the processes
+    next_blink = time.monotonic() + HEARTBEAT_PERIOD_S # time of the next dark blink
     try:
         while True:
-            missing = find_missing_processes(read_process_cmdlines())
-            ok = not missing
-            # Only act (and print) on a state change, so the log stays quiet.
-            if ok != previous_ok:
-                if ok:
-                    print("all watched processes present - LED green")
-                else:
-                    print("missing: " + ", ".join(missing) + " - LED red")
-                sys.stdout.flush()  # stay useful when output is redirected
-                led.set(*(COLOR_GREEN if ok else COLOR_RED))
-                previous_ok = ok
-            time.sleep(CHECK_INTERVAL_S)
+            now = time.monotonic()
+            if now >= next_check:
+                missing = find_missing_processes(read_process_cmdlines())
+                ok = not missing
+                # Only act (and print) on a state change, so the log stays quiet.
+                if ok != previous_ok:
+                    if ok:
+                        print("all watched processes present - LED green")
+                    else:
+                        print("missing: " + ", ".join(missing) + " - LED red")
+                    sys.stdout.flush()  # stay useful when output is redirected
+                    led.set(*(COLOR_GREEN if ok else COLOR_RED))
+                    if ok:
+                        next_blink = now + HEARTBEAT_PERIOD_S
+                    previous_ok = ok
+                next_check = now + CHECK_INTERVAL_S
+            if ok and now >= next_blink:
+                # Liveness pulse: emitted by THIS loop, so if the loop ever
+                # wedges (time.sleep, /proc hang), the dips simply stop and
+                # the LED goes solid green - the "stuck" signal.
+                led.set(0, 0, 0)
+                time.sleep(HEARTBEAT_DIP_S)
+                led.set(*COLOR_GREEN)
+                next_blink = time.monotonic() + HEARTBEAT_PERIOD_S
+            time.sleep(0.05)
     except KeyboardInterrupt:
         pass
     finally:
