@@ -15,9 +15,7 @@ you can see at a glance (and from across the room) whether the box is healthy.
 
 The dark dip every 5 s is a liveness pulse emitted by the main loop itself.
 If the loop ever wedges (a hung `/proc` read, a blocked sleep), the dips
-simply stop — a green LED that has gone quiet for more than one blink period
-means the watchdog is dead, not that everything is fine. Red stays solid, so
-a real failure is always unmistakable.
+simply stop — A solid colour with no dips for more than one blink period means the watchdog loop itself is stuck — regardless of colour.".
 
 ## How it checks
 
@@ -45,7 +43,7 @@ All knobs are constants at the top of `watchdog-led.py`:
 | `DNS_SERVER` | `127.0.0.1` | resolver to probe |
 | `DNS_TEST_NAME` | `google.com` | name resolved through `DNS_SERVER` |
 | `DNS_PROBE_INTERVAL_S` | `5.0` | seconds between DNS probes |
-| `DNS_FAILS_FOR_RED` | `3` | consecutive failed probes before red (1 = instant) |
+| `MAX_DNS_FAILS` | `3` | consecutive failed probes before red (1 = instant) |
 
 Set `DNS_TEST_NAME = "pi.hole"` to test only that the Pi-hole itself answers,
 instead of the full resolution chain (Pi-hole + upstream).

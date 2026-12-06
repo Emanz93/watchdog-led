@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """
 Process watchdog LED for the Pine A64(+) Pi-2 GPIO header.
 
@@ -19,7 +20,7 @@ from gpiod.line import Direction, Value
 
 WATCHED_PROCESSES = [
     "sshd",
-    "pihole-FTL",
+    "pihole-FTL"
     # add or remove names here; ALL of them must be running for green
 ]
 CHECK_INTERVAL_S = 2.0      # seconds between process checks
@@ -247,24 +248,6 @@ def find_missing_processes(cmdlines):
     return missing
 
 
-
-def is_dns_up():
-    """True only if DNS_SERVER returns a real answer for DNS_TEST_NAME.
-
-    Parameters: none.
-
-    Returns: True if the local resolver answered the A query; False on any
-             DNS failure (timeout, SERVFAIL, NXDOMAIN, refused) or socket
-             error. One call is capped by _DNS.lifetime, so it can never
-             wedge the main loop.
-    """
-    try:
-        _DNS.resolve(DNS_TEST_NAME, "A")
-        return True
-    except (dns.exception.DNSException, OSError):
-        return False
-
-
 def check_dns():
     """True only if DNS_SERVER returns a real answer for DNS_TEST_NAME.
 
@@ -282,20 +265,21 @@ def check_dns():
         return False
 
 
-def dark_blink(led):
-    """Performs one liveness pulse: a short dark dip, then back to green.
+def dark_blink(led, color):
+    """Performs one liveness pulse: a short dark dip, then back to color.
 
     Parameters:
         led - the Led instance driving the GPIO lines
+        color - (r, g, b) tuple the LED should show after the dip; pass
+                the colour currently on the LED
 
-    Returns: nothing. Only call while the LED is green. The pulse is
-             emitted by the main loop, so if that loop ever wedges
-             (time.sleep, /proc hang), the dips stop and the LED sits
-             solid green - the "stuck" signal.
+    Returns: nothing. The pulse is emitted by the main loop, so if that
+             loop ever wedges (time.sleep, /proc hang), the dips stop and
+             the LED sits solid - the "stuck" signal, whatever the colour.
     """
     led.set(0, 0, 0)
     time.sleep(HEARTBEAT_DIP_S)
-    led.set(*COLOR_GREEN)
+    led.set(*color)
 
 
 def main():
@@ -310,6 +294,7 @@ def main():
              GPIO lines released before exit.
     """
     led = Led(LED_BRIGHTNESS, COLOR_YELLOW)
+    current_color = COLOR_YELLOW   # Led startup colour
     # None = no check done yet, so the first pass always reports a state.
     previous_ok = None
     proc_ok = False
@@ -355,14 +340,19 @@ def main():
                     print("; ".join(reasons) + " - LED red")
                     
                 sys.stdout.flush()  # stay useful when output is redirected
-                led.set(*(COLOR_GREEN if ok else COLOR_RED))
+                if ok:
+                    led.set(*COLOR_GREEN)
+                    current_color = COLOR_GREEN
+                else: 
+                    led.set(*COLOR_RED)
+                    current_color = COLOR_RED
                 if ok:
                     next_blink = now + HEARTBEAT_PERIOD_S
                 previous_ok = ok
             
             # 3) DARK BLINK liveness pulse
             if now >= next_blink:
-                dark_blink(led)
+                dark_blink(led, current_color)
                 next_blink = time.monotonic() + HEARTBEAT_PERIOD_S
             time.sleep(0.05)
     except KeyboardInterrupt:
