@@ -9,13 +9,14 @@ you can see at a glance (and from across the room) whether the box is healthy.
 | Colour | Meaning |
 |---|---|
 | yellow (short, at startup) | booting, first check not done yet |
-| **green, with a short dark dip every 5 s** | all watched processes running **and** DNS resolving |
-| red | a watched process is missing **or** the DNS probe fails |
-| solid green for > 5 s (no dips) | the watchdog loop itself is stuck |
+| green, with a short dark dip every 5 s | all watched processes running and DNS resolving |
+| red, with the same 5 s dip | a watched process is missing or the DNS probe fails |
+| solid colour for > 5 s (no dips) | the watchdog loop itself is stuck, whatever the colour |
 
-The dark dip every 5 s is a liveness pulse emitted by the main loop itself.
-If the loop ever wedges (a hung `/proc` read, a blocked sleep), the dips
-simply stop — A solid colour with no dips for more than one blink period means the watchdog loop itself is stuck — regardless of colour.".
+The dark dip every 5 s is a liveness pulse emitted by the main loop itself,
+in every colour. If the loop ever wedges (a hung /proc read, a blocked
+sleep), the dips simply stop: a LED that goes solid for more than one blink
+period means the watchdog is dead, not that everything is fine.
 
 ## How it checks
 

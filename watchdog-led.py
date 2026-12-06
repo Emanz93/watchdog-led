@@ -20,13 +20,13 @@ from gpiod.line import Direction, Value
 
 WATCHED_PROCESSES = [
     "sshd",
-    "pihole-FTL"
+    "pihole-FTL",
     # add or remove names here; ALL of them must be running for green
 ]
 CHECK_INTERVAL_S = 2.0      # seconds between process checks
 LED_BRIGHTNESS = 10.0       # global brightness, 0-100 %
 
-HEARTBEAT_PERIOD_S = 5.0    # one dark blink evey N seconds
+HEARTBEAT_PERIOD_S = 5.0    # one dark blink every N seconds
 HEARTBEAT_DIP_S = 0.1        # dark blink duration
 
 CHIP = "/dev/gpiochip0"     # A64 main GPIO controller (PA-PG banks)
@@ -346,8 +346,6 @@ def main():
                 else: 
                     led.set(*COLOR_RED)
                     current_color = COLOR_RED
-                if ok:
-                    next_blink = now + HEARTBEAT_PERIOD_S
                 previous_ok = ok
             
             # 3) DARK BLINK liveness pulse
