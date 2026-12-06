@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 
 """
-Process watchdog LED for the Pine A64(+) Pi-2 GPIO header.
-
+Watchdog status LED for the Pine A64(+) Pi-2 GPIO header: it watches a list
+of processes and probes the local DNS resolver, and drives an RGB LED so
+you can see at a glance (and from across the room) whether the box is healthy.
+green = processes running and DNS resolving
+red = either failing
+dark dip every 5 s = watchdog alive
 """
 
 import os
@@ -283,15 +287,18 @@ def dark_blink(led, color):
 
 
 def main():
-    """Runs the watchdog loop: green LED while all watched processes exist.
+    """Runs the watchdog loop: green while processes and DNS are healthy.
 
-    Parameters: none (the script takes no command line arguments).
-
-    Returns: nothing. Checks WATCHED_PROCESSES every CHECK_INTERVAL_S
-             seconds, keeps the LED green while all are present, turns it
-             red instantly when any is missing, and prints a line only on
-             state changes. Ctrl-C stops it; the LED is switched off and the
-             GPIO lines released before exit.
+       Parameters: none (the script takes no command line arguments).
+    
+       Returns: nothing. Schedules the process check every CHECK_INTERVAL_S
+              and the DNS probe every DNS_PROBE_INTERVAL_S; both must pass
+              for the LED to be green, either failing turns it red, and a
+              line is printed only on state changes. Emits one dark_blink()
+              pulse every HEARTBEAT_PERIOD_S in whatever colour is showing,
+              so a LED gone solid for more than one blink period means the
+              loop itself is stuck. Ctrl-C stops it; the LED is switched
+              off and the GPIO lines released before exit.
     """
     led = Led(LED_BRIGHTNESS, COLOR_YELLOW)
     current_color = COLOR_YELLOW   # Led startup colour
