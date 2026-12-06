@@ -9,6 +9,9 @@ import sys
 import threading
 import time
 
+import dns.exception
+import dns.resolver
+
 import gpiod
 from gpiod.line import Direction, Value
 
@@ -42,6 +45,16 @@ COLOR_GREEN = (0, 255, 0)
 COLOR_RED = (255, 0, 0)
 COLOR_YELLOW = (255, 255, 0)
 
+# DNS Probes config
+DNS_SERVER = "127.0.0.1"     # resolver to probe
+DNS_TEST_NAME = "google.com" # name to resolve through it
+DNS_PROBE_INTERVAL_S = 5.0   # seconds between DNS probes
+MAX_DNS_FAILS = 3            # consecutive failed probes before red (1 = instant)
+
+_DNS = dns.resolver.Resolver(configure=False)
+_DNS.nameservers = [DNS_SERVER]   # the Pi-hole itself
+_DNS.timeout = 1.0                # per attempt
+_DNS.lifetime = 1.5               # total budget
 
 class Led:
     """Drives the three color lines via a single libgpiod 2.x request.
@@ -234,6 +247,57 @@ def find_missing_processes(cmdlines):
     return missing
 
 
+
+def is_dns_up():
+    """True only if DNS_SERVER returns a real answer for DNS_TEST_NAME.
+
+    Parameters: none.
+
+    Returns: True if the local resolver answered the A query; False on any
+             DNS failure (timeout, SERVFAIL, NXDOMAIN, refused) or socket
+             error. One call is capped by _DNS.lifetime, so it can never
+             wedge the main loop.
+    """
+    try:
+        _DNS.resolve(DNS_TEST_NAME, "A")
+        return True
+    except (dns.exception.DNSException, OSError):
+        return False
+
+
+def check_dns():
+    """True only if DNS_SERVER returns a real answer for DNS_TEST_NAME.
+
+    Parameters: none.
+
+    Returns: True if the local resolver answered the A query; False on any
+             DNS failure (timeout, SERVFAIL, NXDOMAIN, refused) or socket
+             error. One call is capped by _DNS.lifetime, so it can never
+             wedge the main loop.
+    """
+    try:
+        _DNS.resolve(DNS_TEST_NAME, "A")
+        return True
+    except (dns.exception.DNSException, OSError):
+        return False
+
+
+def dark_blink(led):
+    """Performs one liveness pulse: a short dark dip, then back to green.
+
+    Parameters:
+        led - the Led instance driving the GPIO lines
+
+    Returns: nothing. Only call while the LED is green. The pulse is
+             emitted by the main loop, so if that loop ever wedges
+             (time.sleep, /proc hang), the dips stop and the LED sits
+             solid green - the "stuck" signal.
+    """
+    led.set(0, 0, 0)
+    time.sleep(HEARTBEAT_DIP_S)
+    led.set(*COLOR_GREEN)
+
+
 def main():
     """Runs the watchdog loop: green LED while all watched processes exist.
 
@@ -248,34 +312,57 @@ def main():
     led = Led(LED_BRIGHTNESS, COLOR_YELLOW)
     # None = no check done yet, so the first pass always reports a state.
     previous_ok = None
-    ok = False
+    proc_ok = False
+    dns_ok = True
+    dns_fails = 0
+    missing = []
     next_check = time.monotonic() # time of the next check of the processes
+    next_dns = time.monotonic()   # time of the next DNS probe
     next_blink = time.monotonic() + HEARTBEAT_PERIOD_S # time of the next dark blink
     try:
         while True:
             now = time.monotonic()
+            
+            # 1) PROCESSES CHECK
             if now >= next_check:
                 missing = find_missing_processes(read_process_cmdlines())
-                ok = not missing
-                # Only act (and print) on a state change, so the log stays quiet.
-                if ok != previous_ok:
-                    if ok:
-                        print("all watched processes present - LED green")
-                    else:
-                        print("missing: " + ", ".join(missing) + " - LED red")
-                    sys.stdout.flush()  # stay useful when output is redirected
-                    led.set(*(COLOR_GREEN if ok else COLOR_RED))
-                    if ok:
-                        next_blink = now + HEARTBEAT_PERIOD_S
-                    previous_ok = ok
+                proc_ok = not missing
                 next_check = now + CHECK_INTERVAL_S
-            if ok and now >= next_blink:
-                # Liveness pulse: emitted by THIS loop, so if the loop ever
-                # wedges (time.sleep, /proc hang), the dips simply stop and
-                # the LED goes solid green - the "stuck" signal.
-                led.set(0, 0, 0)
-                time.sleep(HEARTBEAT_DIP_S)
-                led.set(*COLOR_GREEN)
+            
+            # 2) DNS CHECK
+            if now >= next_dns:
+                if check_dns():
+                    dns_ok = True
+                    dns_fails = 0
+                else:
+                    dns_fails += 1
+                    if dns_fails >= MAX_DNS_FAILS:
+                        dns_ok = False
+                next_dns = now + DNS_PROBE_INTERVAL_S
+            
+            ok = proc_ok and dns_ok # ANDing the results of the checks
+                
+            # Only act (and print) on a state change, so the log stays quiet.
+            if ok != previous_ok:
+                if ok:
+                    print("all watched processes present, DNS resolves - LED green")
+                else:
+                    reasons = []
+                    if not proc_ok:
+                        reasons.append("missing: " + ", ".join(missing))
+                    if not dns_ok:
+                        reasons.append("DNS probe failed (x" + str(dns_fails) + ")")
+                    print("; ".join(reasons) + " - LED red")
+                    
+                sys.stdout.flush()  # stay useful when output is redirected
+                led.set(*(COLOR_GREEN if ok else COLOR_RED))
+                if ok:
+                    next_blink = now + HEARTBEAT_PERIOD_S
+                previous_ok = ok
+            
+            # 3) DARK BLINK liveness pulse
+            if now >= next_blink:
+                dark_blink(led)
                 next_blink = time.monotonic() + HEARTBEAT_PERIOD_S
             time.sleep(0.05)
     except KeyboardInterrupt:
