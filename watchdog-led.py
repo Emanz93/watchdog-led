@@ -34,7 +34,8 @@ BLINK_HZ = 3.0               # fast blink frequency, 50 % duty
 PULSE_PERIOD_S = 5.0         # blue breathing period
 
 CHECK_INTERVAL_S = 2.0      # seconds between process checks
-LED_BRIGHTNESS = 10.0       # global brightness, 0-100 %
+LED_BRIGHTNESS = 10.0       # nominal brightness, 0-100 % (green, startup)
+ALARM_BRIGHTNESS = 40.0     # brightness of the non-nominal states
 
 HEARTBEAT_PERIOD_S = 5.0    # one dark blink every N seconds
 HEARTBEAT_DIP_S = 0.1       # dark dip duration (steady states only)
@@ -67,14 +68,14 @@ STATE_BLUE = "blue"         # slow pulse,  DNS down only
 STATE_RED = "red"           # fast blink,  critical process missing
 STATE_WHITE = "white"       # fast blink,  minor process missing AND DNS down
 
-# state -> (colour, pattern); the pattern renderer switches on the pattern.
+# state -> (colour, pattern, brightness)
 STATES = {
-    STATE_STARTUP: (COLOR_CYAN, "steady"),
-    STATE_GREEN: (COLOR_GREEN, "heartbeat"),
-    STATE_YELLOW: (COLOR_YELLOW, "heartbeat"),
-    STATE_BLUE: (COLOR_BLUE, "pulse"),
-    STATE_RED: (COLOR_RED, "blink"),
-    STATE_WHITE: (COLOR_WHITE, "blink"),
+    STATE_STARTUP: (COLOR_CYAN, "steady", LED_BRIGHTNESS),
+    STATE_GREEN: (COLOR_GREEN, "heartbeat", LED_BRIGHTNESS),
+    STATE_YELLOW: (COLOR_YELLOW, "heartbeat", ALARM_BRIGHTNESS),
+    STATE_BLUE: (COLOR_BLUE, "pulse", ALARM_BRIGHTNESS),
+    STATE_RED: (COLOR_RED, "blink", ALARM_BRIGHTNESS),
+    STATE_WHITE: (COLOR_WHITE, "blink", ALARM_BRIGHTNESS),
 }
 
 # DNS Probes config
@@ -336,9 +337,10 @@ def render_pattern(led, state, now):
                 the pattern (solid colour = stuck watchdog)
 
     Returns: nothing. Calls led.set() with this tick's colour or scaled
-             colour; the PWM thread renders it.
+             colour as well as the associated brightness; the PWM thread renders it.
     """
-    color, pattern = STATES[state]
+    color, pattern, brightness = STATES[state]
+    led.set_brightness(brightness)
     if pattern == "pulse":
         # Slow sine breathing from 0 to full brightness, phase-locked to now.
         scale = (1.0 - math.cos(2.0 * math.pi * now / PULSE_PERIOD_S)) / 2.0

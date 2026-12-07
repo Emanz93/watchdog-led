@@ -57,7 +57,8 @@ All knobs are constants at the top of `watchdog-led.py`:
 | `WATCHED_PROCESSES` | `["sshd", "pihole-FTL"]` | names to watch; all must run for green |
 | `CRITICAL_PROCESSES` | `["pihole-FTL"]` | subset whose absence means RED fast blink; the rest are minor |
 | `CHECK_INTERVAL_S` | `2.0` | seconds between process scans |
-| `LED_BRIGHTNESS` | `10.0` | global brightness, 0–100 % |
+| `LED_BRIGHTNESS` | `10.0` | nominal brightness, 0–100 % (green, startup) |
+| `ALARM_BRIGHTNESS` | `40.0` | brightness of the non-nominal states (yellow/blue/red/white) |
 | `HEARTBEAT_PERIOD_S` | `5.0` | liveness dark dip every N seconds (steady states only) |
 | `HEARTBEAT_DIP_S` | `0.1` | length of the dark dip |
 | `DNS_SERVER` | `127.0.0.1` | resolver to probe |
@@ -66,7 +67,6 @@ All knobs are constants at the top of `watchdog-led.py`:
 | `MAX_DNS_FAILS` | `3` | consecutive failed probes before DNS counts as down |
 | `BLINK_HZ` | `3.0` | fast blink frequency, 50 % duty |
 | `PULSE_PERIOD_S` | `5.0` | period of the blue breathing pulse |
-| `STARTUP_HOLD_S` | `0.05` | cyan shown this long before the first checks run |
 
 Set `DNS_TEST_NAME = "pi.hole"` to test only that the Pi-hole itself answers,
 instead of the full resolution chain (Pi-hole + upstream).
