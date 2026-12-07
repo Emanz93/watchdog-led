@@ -4,9 +4,6 @@
 Watchdog status LED for the Pine A64(+) Pi-2 GPIO header: it watches a list
 of processes and probes the local DNS resolver, and drives an RGB LED so
 you can see at a glance (and from across the room) whether the box is healthy.
-green = processes running and DNS resolving
-red = either failing
-dark dip every 5 s = watchdog alive
 """
 
 import os
@@ -40,7 +37,7 @@ CHECK_INTERVAL_S = 2.0      # seconds between process checks
 LED_BRIGHTNESS = 10.0       # global brightness, 0-100 %
 
 HEARTBEAT_PERIOD_S = 5.0    # one dark blink every N seconds
-HEARTBEAT_DIP_S = 0.1       # liveness dark dip every N seconds (steady states only)
+HEARTBEAT_DIP_S = 0.1       # dark dip duration (steady states only)
 
 CHIP = "/dev/gpiochip0"     # A64 main GPIO controller (PA-PG banks)
 LINE_RED = 73               # PC9  = Pi-2 pin 35
@@ -368,13 +365,13 @@ def main():
        Parameters: none (the script takes no command line arguments).
     
        Returns: nothing. Schedules the process check every CHECK_INTERVAL_S
-              and the DNS probe every DNS_PROBE_INTERVAL_S; both must pass
-              for the LED to be green, either failing turns it red, and a
-              line is printed only on state changes. Emits one dark_blink()
-              pulse every HEARTBEAT_PERIOD_S in whatever colour is showing,
-              so a LED gone solid for more than one blink period means the
-              loop itself is stuck. Ctrl-C stops it; the LED is switched
-              off and the GPIO lines released before exit.
+          and the DNS probe every DNS_PROBE_INTERVAL_S, classifies the
+          triage state (see classify()) and renders its pattern every
+          tick; a line is printed on every state change. Patterns are
+          derived from time.monotonic(), so a wedged loop freezes the
+          rhythm - a solid colour means the watchdog is stuck. Ctrl-C
+          stops it; the LED is switched off and the GPIO lines released
+          before exit.
     """
     if not WATCHED_PROCESSES:
         raise SystemExit("WATCHED_PROCESSES is empty - refusing to run: "

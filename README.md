@@ -66,7 +66,7 @@ All knobs are constants at the top of `watchdog-led.py`:
 | `MAX_DNS_FAILS` | `3` | consecutive failed probes before DNS counts as down |
 | `BLINK_HZ` | `3.0` | fast blink frequency, 50 % duty |
 | `PULSE_PERIOD_S` | `5.0` | period of the blue breathing pulse |
-| `STARTUP_HOLD_S` | `2.0` | cyan shown this long before the first checks run |
+| `STARTUP_HOLD_S` | `0.05` | cyan shown this long before the first checks run |
 
 Set `DNS_TEST_NAME = "pi.hole"` to test only that the Pi-hole itself answers,
 instead of the full resolution chain (Pi-hole + upstream).
