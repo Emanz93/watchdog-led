@@ -1,34 +1,52 @@
 # watchdog-led
 
 Watchdog status LED for the Pine A64(+) Pi-2 GPIO header: it watches a list
-of processes **and** probes the local DNS resolver, and drives an RGB LED so
-you can see at a glance (and from across the room) whether the box is healthy.
+of processes **and** probes the local DNS resolver, and drives an RGB LED
+whose colour tells you *what* broke and whose rhythm tells you *how bad*
+it is — readable from across the room, no screen needed.
 
 ## LED states
 
-| Colour | Meaning |
-|---|---|
-| yellow (short, at startup) | booting, first check not done yet |
-| green, with a short dark dip every 5 s | all watched processes running and DNS resolving |
-| red, with the same 5 s dip | a watched process is missing or the DNS probe fails |
-| solid colour for > 5 s (no dips) | the watchdog loop itself is stuck, whatever the colour |
+Evaluated in this priority order on every tick:
 
-The dark dip every 5 s is a liveness pulse emitted by the main loop itself,
-in every colour. If the loop ever wedges (a hung /proc read, a blocked
-sleep), the dips simply stop: a LED that goes solid for more than one blink
-period means the watchdog is dead, not that everything is fine.
+| Colour / pattern | Meaning |
+|---|---|
+| cyan, steady (startup only) | booting, first check not done yet |
+| **green, steady + dark dip every 5 s** | all watched processes running and DNS resolving |
+| yellow, steady + dark dip every 5 s | a **minor** watched process is missing (e.g. `sshd`) |
+| blue, slow pulse (5 s breathing) | all processes up, but the DNS probe is failing |
+| red, fast blink (3 Hz) | a **critical** process is down (e.g. `pihole-FTL`) — its DNS failure is implied, not shown separately |
+| white, fast blink (3 Hz) | a minor process is missing **and** DNS is down |
+
+Critical vs. minor is decided by `CRITICAL_PROCESSES`: any name in
+`WATCHED_PROCESSES` that is not listed there is minor.
+
+## Reading the rhythm
+
+- The **dark dip every 5 s** on the steady states (green, yellow) is the
+  liveness pulse: it is emitted by the main loop itself, so if the loop ever
+  wedges (a hung `/proc` read, a blocked sleep), the dip stops.
+- The blink and pulse states produce their own rhythm from the same loop, so
+  they need no extra dip.
+- Therefore: **a solid colour of any kind for more than one pattern period
+  means the watchdog loop itself is stuck** — the light never sits still
+  while the watchdog is alive.
+- The LED says the *class* of failure; the journal line (one per state
+  change) says the *details*: which processes are missing and how many
+  consecutive DNS probes have failed.
 
 ## How it checks
 
 - **Processes**: scans `/proc/*/cmdline` every 2 s and matches watched names
-  as substrings of the full command line (`pgrep -f` style, AND-ed: all names
-  must be present). The script's own process is skipped.
+  as substrings of the full command line (`pgrep -f` style). The script's
+  own process is skipped. Names in `CRITICAL_PROCESSES` escalate the state
+  (see LED states).
 - **DNS**: every 5 s it resolves `google.com` through the resolver at
   `127.0.0.1` (the Pi-hole) using dnspython. Any DNS failure (timeout,
-  SERVFAIL, NXDOMAIN, refused) counts; **3 consecutive** failures turn the
-  LED red, so a single lost UDP packet doesn't flap the status.
-- **Heartbeat blink**: emitted by the main loop, so it doubles as a
-  watchdog-for-the-watchdog (see LED states above).
+  SERVFAIL, NXDOMAIN, refused) counts; **3 consecutive** failures mark DNS
+  as down, so a single lost UDP packet doesn't flap the status.
+- **Patterns**: all rhythms are derived from `time.monotonic()` in the main
+  tick loop — drift-free, and frozen patterns expose a wedged watchdog.
 
 ## Configuration
 
@@ -36,15 +54,19 @@ All knobs are constants at the top of `watchdog-led.py`:
 
 | Constant | Default | Purpose |
 |---|---|---|
-| `WATCHED_PROCESSES` | `["sshd", "pihole-FTL"]` | names to watch; ALL must run for green |
+| `WATCHED_PROCESSES` | `["sshd", "pihole-FTL"]` | names to watch; all must run for green |
+| `CRITICAL_PROCESSES` | `["pihole-FTL"]` | subset whose absence means RED fast blink; the rest are minor |
 | `CHECK_INTERVAL_S` | `2.0` | seconds between process scans |
 | `LED_BRIGHTNESS` | `10.0` | global brightness, 0–100 % |
-| `HEARTBEAT_PERIOD_S` | `5.0` | one dark dip every N seconds while green |
+| `HEARTBEAT_PERIOD_S` | `5.0` | liveness dark dip every N seconds (steady states only) |
 | `HEARTBEAT_DIP_S` | `0.1` | length of the dark dip |
 | `DNS_SERVER` | `127.0.0.1` | resolver to probe |
 | `DNS_TEST_NAME` | `google.com` | name resolved through `DNS_SERVER` |
 | `DNS_PROBE_INTERVAL_S` | `5.0` | seconds between DNS probes |
-| `MAX_DNS_FAILS` | `3` | consecutive failed probes before red (1 = instant) |
+| `MAX_DNS_FAILS` | `3` | consecutive failed probes before DNS counts as down |
+| `BLINK_HZ` | `3.0` | fast blink frequency, 50 % duty |
+| `PULSE_PERIOD_S` | `5.0` | period of the blue breathing pulse |
+| `STARTUP_HOLD_S` | `2.0` | cyan shown this long before the first checks run |
 
 Set `DNS_TEST_NAME = "pi.hole"` to test only that the Pi-hole itself answers,
 instead of the full resolution chain (Pi-hole + upstream).
@@ -79,4 +101,7 @@ Each state change prints one line to stdout, so it stays useful when the
 output is redirected to a file or the journal:
 
     all watched processes present, DNS resolves - LED green
-    missing: pihole-FTL; DNS probe failed (x3) - LED red
+    minor missing: sshd - LED yellow
+    DNS probe failed (x3) - LED blue
+    CRITICAL missing: pihole-FTL - LED red
+    minor missing: sshd; DNS probe failed (x3) - LED white

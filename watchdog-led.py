@@ -13,6 +13,7 @@ import os
 import sys
 import threading
 import time
+import math
 
 import dns.exception
 import dns.resolver
@@ -27,11 +28,19 @@ WATCHED_PROCESSES = [
     "pihole-FTL",
     # add or remove names here; ALL of them must be running for green
 ]
+
+CRITICAL_PROCESSES = ["pihole-FTL"]
+# names in WATCHED_PROCESSES but not here are "minor" (e.g. sshd):
+# critical missing -> RED fast blink; minor missing -> YELLOW / WHITE
+
+BLINK_HZ = 3.0               # fast blink frequency, 50 % duty
+PULSE_PERIOD_S = 5.0         # blue breathing period
+
 CHECK_INTERVAL_S = 2.0      # seconds between process checks
 LED_BRIGHTNESS = 10.0       # global brightness, 0-100 %
 
 HEARTBEAT_PERIOD_S = 5.0    # one dark blink every N seconds
-HEARTBEAT_DIP_S = 0.1        # dark blink duration
+HEARTBEAT_DIP_S = 0.1       # liveness dark dip every N seconds (steady states only)
 
 CHIP = "/dev/gpiochip0"     # A64 main GPIO controller (PA-PG banks)
 LINE_RED = 73               # PC9  = Pi-2 pin 35
@@ -40,7 +49,7 @@ LINE_BLUE = 74              # PC10 = Pi-2 pin 38
 ACTIVE_LOW = False          # True for a common-anode LED
 
 PWM_HZ = 100                # software PWM frequency
-PWM_STEPS = 50              # duty-cycle resolution (steps per period); if the
+PWM_STEPS = 25              # duty-cycle resolution (steps per period); if the
                             # LED flickers under load on the A64, drop this
                             # (e.g. to 25) for a more relaxed loop
 
@@ -49,6 +58,27 @@ LINES = (LINE_RED, LINE_GREEN, LINE_BLUE)
 COLOR_GREEN = (0, 255, 0)
 COLOR_RED = (255, 0, 0)
 COLOR_YELLOW = (255, 255, 0)
+COLOR_BLUE = (0, 0, 255)
+COLOR_WHITE = (255, 255, 255)
+COLOR_CYAN = (0, 255, 255)
+
+# Triage states, evaluated in this priority order each tick.
+STATE_STARTUP = "startup"   # cyan steady,  until the first completed check
+STATE_GREEN = "green"       # steady + liveness dip,  all healthy
+STATE_YELLOW = "yellow"     # steady + liveness dip,  minor process missing
+STATE_BLUE = "blue"         # slow pulse,  DNS down only
+STATE_RED = "red"           # fast blink,  critical process missing
+STATE_WHITE = "white"       # fast blink,  minor process missing AND DNS down
+
+# state -> (colour, pattern); the pattern renderer switches on the pattern.
+STATES = {
+    STATE_STARTUP: (COLOR_CYAN, "steady"),
+    STATE_GREEN: (COLOR_GREEN, "heartbeat"),
+    STATE_YELLOW: (COLOR_YELLOW, "heartbeat"),
+    STATE_BLUE: (COLOR_BLUE, "pulse"),
+    STATE_RED: (COLOR_RED, "blink"),
+    STATE_WHITE: (COLOR_WHITE, "blink"),
+}
 
 # DNS Probes config
 DNS_SERVER = "127.0.0.1"     # resolver to probe
@@ -269,21 +299,67 @@ def check_dns():
         return False
 
 
-def dark_blink(led, color):
-    """Performs one liveness pulse: a short dark dip, then back to color.
+def classify(critical_missing, minor_missing, dns_down, startup):
+    """Picks the triage state from the current check results.
 
     Parameters:
-        led - the Led instance driving the GPIO lines
-        color - (r, g, b) tuple the LED should show after the dip; pass
-                the colour currently on the LED
+        critical_missing - watched names from CRITICAL_PROCESSES not running
+        minor_missing    - remaining watched names not running
+        dns_down         - True while the DNS probe is failing
+        startup          - True until the first process check has completed
 
-    Returns: nothing. The pulse is emitted by the main loop, so if that
-             loop ever wedges (time.sleep, /proc hang), the dips stop and
-             the LED sits solid - the "stuck" signal, whatever the colour.
+    Returns: one of the STATE_* constants, in priority order: startup,
+             critical missing (red), minor missing + DNS down (white),
+             DNS down only (blue), minor missing only (yellow), healthy
+             (green). A dead critical process already implies DNS failure,
+             so blue is never shown on top of red - the journal line
+             carries the details.
     """
-    led.set(0, 0, 0)
-    time.sleep(HEARTBEAT_DIP_S)
-    led.set(*color)
+    if startup:
+        return STATE_STARTUP
+    if critical_missing:
+        return STATE_RED
+    if minor_missing and dns_down:
+        return STATE_WHITE
+    if dns_down:
+        return STATE_BLUE
+    if minor_missing:
+        return STATE_YELLOW
+    return STATE_GREEN
+
+
+def render_pattern(led, state, now):
+    """Renders one tick of the pattern of the given triage state.
+
+    Parameters:
+        led   - the Led instance driving the GPIO lines
+        state - one of the STATE_* constants
+        now   - current time.monotonic(); every pattern derives from it,
+                so all rhythms are drift-free and a wedged loop freezes
+                the pattern (solid colour = stuck watchdog)
+
+    Returns: nothing. Calls led.set() with this tick's colour or scaled
+             colour; the PWM thread renders it.
+    """
+    color, pattern = STATES[state]
+    if pattern == "pulse":
+        # Slow sine breathing from 0 to full brightness, phase-locked to now.
+        scale = (1.0 - math.cos(2.0 * math.pi * now / PULSE_PERIOD_S)) / 2.0
+        led.set(*(int(c * scale) for c in color))
+    elif pattern == "blink":
+        # Fast square wave, 50 % duty; derived from now, so no drift.
+        if (now * BLINK_HZ) % 1.0 < 0.5:
+            led.set(*color)
+        else:
+            led.set(0, 0, 0)
+    elif pattern == "heartbeat":
+        # Steady colour plus the liveness dark dip.
+        if now % HEARTBEAT_PERIOD_S < HEARTBEAT_DIP_S:
+            led.set(0, 0, 0)
+        else:
+            led.set(*color)
+    else:  # "steady": constant colour (startup only)
+        led.set(*color)
 
 
 def main():
@@ -300,17 +376,18 @@ def main():
               loop itself is stuck. Ctrl-C stops it; the LED is switched
               off and the GPIO lines released before exit.
     """
-    led = Led(LED_BRIGHTNESS, COLOR_YELLOW)
-    current_color = COLOR_YELLOW   # Led startup colour
-    # None = no check done yet, so the first pass always reports a state.
-    previous_ok = None
-    proc_ok = False
-    dns_ok = True
+    if not WATCHED_PROCESSES:
+        raise SystemExit("WATCHED_PROCESSES is empty - refusing to run: "
+                     "the LED would report green with nothing watched")
+    led = Led(LED_BRIGHTNESS, COLOR_CYAN)  # startup colour until first check
+    previous_signature = None
+    checked = False          # True after the first completed process check
+    critical_missing = []
+    minor_missing = []
+    dns_ok = True            # optimistic until the first probe reports
     dns_fails = 0
-    missing = []
     next_check = time.monotonic() # time of the next check of the processes
     next_dns = time.monotonic()   # time of the next DNS probe
-    next_blink = time.monotonic() + HEARTBEAT_PERIOD_S # time of the next dark blink
     try:
         while True:
             now = time.monotonic()
@@ -318,7 +395,9 @@ def main():
             # 1) PROCESSES CHECK
             if now >= next_check:
                 missing = find_missing_processes(read_process_cmdlines())
-                proc_ok = not missing
+                critical_missing = [n for n in missing if n in CRITICAL_PROCESSES]
+                minor_missing = [n for n in missing if n not in CRITICAL_PROCESSES]
+                checked = True
                 next_check = now + CHECK_INTERVAL_S
             
             # 2) DNS CHECK
@@ -332,33 +411,31 @@ def main():
                         dns_ok = False
                 next_dns = now + DNS_PROBE_INTERVAL_S
             
-            ok = proc_ok and dns_ok # ANDing the results of the checks
-                
-            # Only act (and print) on a state change, so the log stays quiet.
-            if ok != previous_ok:
-                if ok:
+            # 3) TRIAGE: classify, journal on change, render this tick
+            state = classify(critical_missing, minor_missing,
+                             not dns_ok, not checked)
+            signature = (state, tuple(critical_missing), tuple(minor_missing),
+                         dns_ok)
+            # Print on a state change or any change in the underlying facts,
+            # so the journal keeps the details (e.g. the x3 probe threshold).
+            if signature != previous_signature:
+                if state == STATE_GREEN:
                     print("all watched processes present, DNS resolves - LED green")
+                elif state == STATE_STARTUP:
+                    print("waiting for the first check - LED cyan")
                 else:
                     reasons = []
-                    if not proc_ok:
-                        reasons.append("missing: " + ", ".join(missing))
+                    if critical_missing:
+                        reasons.append("CRITICAL missing: " + ", ".join(critical_missing))
+                    if minor_missing:
+                        reasons.append("minor missing: " + ", ".join(minor_missing))
                     if not dns_ok:
                         reasons.append("DNS probe failed (x" + str(dns_fails) + ")")
-                    print("; ".join(reasons) + " - LED red")
-                    
+                    print("; ".join(reasons) + " - LED " + state)
                 sys.stdout.flush()  # stay useful when output is redirected
-                if ok:
-                    led.set(*COLOR_GREEN)
-                    current_color = COLOR_GREEN
-                else: 
-                    led.set(*COLOR_RED)
-                    current_color = COLOR_RED
-                previous_ok = ok
+                previous_signature = signature
             
-            # 3) DARK BLINK liveness pulse
-            if now >= next_blink:
-                dark_blink(led, current_color)
-                next_blink = time.monotonic() + HEARTBEAT_PERIOD_S
+            render_pattern(led, state, now)
             time.sleep(0.05)
     except KeyboardInterrupt:
         pass
