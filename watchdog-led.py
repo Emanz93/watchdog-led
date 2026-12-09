@@ -46,8 +46,9 @@ LINE_GREEN = 70             # PC6  = Pi-2 pin 36
 LINE_BLUE = 74              # PC10 = Pi-2 pin 38
 ACTIVE_LOW = False          # True for a common-anode LED
 
-PWM_HZ = 100                # software PWM frequency
-PWM_STEPS = 25              # duty-cycle resolution (steps per period); if the
+# Software PWM: PWM_HZ * PWM_STEPS = number of sleeps per seconds.
+PWM_HZ = 50                # software PWM frequency, in Hz
+PWM_STEPS = 16              # duty-cycle resolution (steps per period); if the
                             # LED flickers under load on the A64, drop this
                             # (e.g. to 25) for a more relaxed loop
 
@@ -326,39 +327,40 @@ def classify(critical_missing, minor_missing, dns_down, startup):
     return STATE_GREEN
 
 
-def render_pattern(led, state, now):
-    """Renders one tick of the pattern of the given triage state.
+def compute_pattern(state, now):
+    """ Computesthe RGB and brightess of the give triage state and monotonic time.
 
     Parameters:
-        led   - the Led instance driving the GPIO lines
         state - one of the STATE_* constants
         now   - current time.monotonic(); every pattern derives from it,
                 so all rhythms are drift-free and a wedged loop freezes
                 the pattern (solid colour = stuck watchdog)
 
-    Returns: nothing. Calls led.set() with this tick's colour or scaled
-             colour as well as the associated brightness; the PWM thread renders it.
+    Returns: 
+      rgb: tuple. RGB color.
+      brightness: float. 
     """
     color, pattern, brightness = STATES[state]
-    led.set_brightness(brightness)
     if pattern == "pulse":
         # Slow sine breathing from 0 to full brightness, phase-locked to now.
         scale = (1.0 - math.cos(2.0 * math.pi * now / PULSE_PERIOD_S)) / 2.0
-        led.set(*(int(c * scale) for c in color))
+        rgb = tuple(int(c * scale) for c in color)
     elif pattern == "blink":
         # Fast square wave, 50 % duty; derived from now, so no drift.
         if (now * BLINK_HZ) % 1.0 < 0.5:
-            led.set(*color)
+            rgb = color
         else:
-            led.set(0, 0, 0)
+            rgb = (0, 0, 0)
     elif pattern == "heartbeat":
         # Steady colour plus the liveness dark dip.
         if now % HEARTBEAT_PERIOD_S < HEARTBEAT_DIP_S:
-            led.set(0, 0, 0)
+            rgb = (0, 0, 0)
         else:
-            led.set(*color)
+            rgb = color
     else:  # "steady": constant colour (startup only)
-        led.set(*color)
+        rgb = color
+        
+    return rgb, brightness 
 
 
 def main():
@@ -387,6 +389,8 @@ def main():
     dns_fails = 0
     next_check = time.monotonic() # time of the next check of the processes
     next_dns = time.monotonic()   # time of the next DNS probe
+    last_rgb = None
+    last_brightness = None
     try:
         while True:
             now = time.monotonic()
@@ -434,7 +438,13 @@ def main():
                 sys.stdout.flush()  # stay useful when output is redirected
                 previous_signature = signature
             
-            render_pattern(led, state, now)
+            target_rgb, target_brightness = compute_pattern(state, now)
+            if target_brightness != last_brightness:
+                led.set_brightness(target_brightness)
+                last_brightness = target_brightness
+            if target_rgb != last_rgb:
+                led.set(*target_rgb)
+                last_rgb = target_rgb
             time.sleep(0.05)
     except KeyboardInterrupt:
         pass
