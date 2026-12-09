@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import math
+import signal
 
 import dns.exception
 import dns.resolver
@@ -363,6 +364,9 @@ def compute_pattern(state, now):
     return rgb, brightness 
 
 
+
+    
+    
 def main():
     """Runs the watchdog loop: green while processes and DNS are healthy.
 
@@ -391,8 +395,16 @@ def main():
     next_dns = time.monotonic()   # time of the next DNS probe
     last_rgb = None
     last_brightness = None
+    
+    def handle_sigterm(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    signal.signal(signal.SIGTERM, handle_sigterm)
+    
     try:
-        while True:
+        stop_requested = False # used to stop in case of SIGTERM (kill -TERM <pid>)
+        while not stop_requested:
             now = time.monotonic()
             
             # 1) PROCESSES CHECK
@@ -445,7 +457,9 @@ def main():
             if target_rgb != last_rgb:
                 led.set(*target_rgb)
                 last_rgb = target_rgb
-            time.sleep(0.05)
+            
+            if not stop_requested:
+              time.sleep(0.05)
     except KeyboardInterrupt:
         pass
     finally:
